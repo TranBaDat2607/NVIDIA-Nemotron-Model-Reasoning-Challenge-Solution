@@ -24,11 +24,23 @@ KAGGLE_TIMEOUT_HOURS = 8.0
 _start_time = time.time()
 
 def _timeout_watchdog():
-    """Background thread: exits the process if wall-clock time exceeds limit."""
+    """Background thread: gracefully interrupts training if wall-clock time exceeds limit.
+
+    Sends SIGINT so the HuggingFace Trainer saves a checkpoint before stopping.
+    Falls back to os._exit if SIGINT doesn't work within 60s.
+    """
+    import signal
     time.sleep(KAGGLE_TIMEOUT_HOURS * 3600)
     elapsed = (time.time() - _start_time) / 3600
     print(f"\n[TIMEOUT] {elapsed:.1f}h elapsed — exceeds {KAGGLE_TIMEOUT_HOURS}h limit. "
-          f"Possible bug or unexpectedly slow training. Exiting.")
+          f"Sending graceful interrupt...")
+    try:
+        os.kill(os.getpid(), signal.SIGINT)
+    except Exception:
+        os._exit(1)
+    # Hard exit if graceful shutdown doesn't complete in 60s
+    time.sleep(60)
+    print("[TIMEOUT] Graceful shutdown timed out. Hard exit.")
     os._exit(1)
 
 _watchdog = threading.Thread(target=_timeout_watchdog, daemon=True)
@@ -203,15 +215,47 @@ print(f"Dataset: {dataset_path}")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # ============================================================
-# 5. TRAIN
+# 5. TRAIN (with checkpoint fallback)
 # ============================================================
 from src.train import run_training
 
-adapter_dir = run_training(
-    model_path = MODEL_PATH,
-    train_csv  = dataset_path,
-    output_dir = OUTPUT_DIR,
-)
+def _find_latest_checkpoint(sft_output_dir):
+    """Scan for the latest checkpoint-* directory and return its path."""
+    if not os.path.isdir(sft_output_dir):
+        return None
+    checkpoints = sorted(
+        [d for d in os.listdir(sft_output_dir) if d.startswith("checkpoint-")],
+        key=lambda d: int(d.split("-")[-1]),
+    )
+    if checkpoints:
+        return os.path.join(sft_output_dir, checkpoints[-1])
+    return None
+
+adapter_dir = None
+try:
+    adapter_dir = run_training(
+        model_path = MODEL_PATH,
+        train_csv  = dataset_path,
+        output_dir = OUTPUT_DIR,
+    )
+except (KeyboardInterrupt, SystemExit) as e:
+    print(f"\n[main] Training interrupted ({type(e).__name__}). Checking for checkpoints...")
+except Exception as e:
+    print(f"\n[main] Training failed ({e}). Checking for checkpoints...")
+
+# Fallback: use latest checkpoint if final adapter wasn't saved
+sft_output_dir = os.path.join(OUTPUT_DIR, "sft_output")
+expected_adapter = os.path.join(OUTPUT_DIR, "lora_adapter", "adapter_model.safetensors")
+
+if adapter_dir and os.path.isfile(expected_adapter):
+    print(f"[main] Using final adapter: {adapter_dir}")
+else:
+    ckpt = _find_latest_checkpoint(sft_output_dir)
+    if ckpt:
+        print(f"[main] Final adapter missing — falling back to checkpoint: {ckpt}")
+        adapter_dir = ckpt
+    else:
+        raise RuntimeError("No adapter or checkpoint found. Training produced no output.")
 
 # ============================================================
 # 6. FREE DISK SPACE BEFORE PACKAGING
@@ -225,15 +269,26 @@ gc.collect()
 if torch.cuda.is_available():
     torch.cuda.empty_cache()
 
-# Delete bulky directories that are no longer needed
+# Delete bulky directories that are no longer needed (but keep the adapter!)
 for cleanup_dir in [
-    "/kaggle/working/sft_adapter/sft_output",   # trainer logs/checkpoints
     "/kaggle/working/pydeps",                    # installed packages
     "/kaggle/working/_src_pkg",                  # symlinked source
 ]:
     if os.path.isdir(cleanup_dir):
         shutil.rmtree(cleanup_dir, ignore_errors=True)
         print(f"[cleanup] Removed {cleanup_dir}")
+
+# Clean up checkpoints EXCEPT the one we're using as adapter
+if os.path.isdir(sft_output_dir):
+    for entry in os.listdir(sft_output_dir):
+        entry_path = os.path.join(sft_output_dir, entry)
+        if entry_path == adapter_dir:
+            continue  # keep the checkpoint we're using
+        if os.path.isdir(entry_path):
+            shutil.rmtree(entry_path, ignore_errors=True)
+        elif os.path.isfile(entry_path):
+            os.remove(entry_path)
+    print(f"[cleanup] Cleaned sft_output (kept {os.path.basename(adapter_dir) if adapter_dir else 'none'})")
 
 # Show available space
 try:

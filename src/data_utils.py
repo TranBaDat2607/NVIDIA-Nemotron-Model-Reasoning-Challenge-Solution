@@ -36,13 +36,41 @@ def detect_task(prompt: str) -> str:
 # Constants
 # ---------------------------------------------------------------------------
 
-PROMPT_SUFFIX = '\nPlease put your final answer inside `\\boxed{}`. For example: `\\boxed{your answer}`'
+_BS = chr(92)  # backslash — avoids platform-dependent \\b escape issues
+PROMPT_SUFFIX = f'\nPlease put your final answer inside `{_BS}boxed{{}}`. For example: `{_BS}boxed{{your answer}}`'
 BASE_MODEL_NAME = "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
 
 
 # ---------------------------------------------------------------------------
 # Dataset building (full CoT)
 # ---------------------------------------------------------------------------
+
+def _clean_cot(cot: str) -> str:
+    """Strip boilerplate ending from generated CoT.
+
+    Tong's dataset CoTs end with boilerplate like:
+        I will now return the answer in \\boxed{}
+        The answer in \\boxed{...} is \\boxed{ANSWER}
+        </think>
+        \\boxed{ANSWER}
+
+    We truncate at the boilerplate boundary so the ground-truth answer
+    appended by build_sft_dataset is the only authoritative answer.
+    """
+    # Truncate at the boilerplate ending (search from end).
+    # Note: "I will put my final answer" appears at the BEGINNING of CoTs
+    # (preamble) and must NOT be used as a truncation marker.
+    for marker in ["I will now return the answer", "I will now return my answer"]:
+        idx = cot.rfind(marker)
+        if idx >= 0:
+            cot = cot[:idx]
+            break
+    # Also remove any trailing </think> and \boxed{...} that remain
+    idx = cot.rfind("</think>")
+    if idx >= 0:
+        cot = cot[:idx]
+    return cot.rstrip()
+
 
 def build_sft_dataset(csv_path: str, seed: int = 123) -> HFDataset:
     """Read CoT CSV and build a HuggingFace Dataset with 'messages' column.
@@ -52,15 +80,24 @@ def build_sft_dataset(csv_path: str, seed: int = 123) -> HFDataset:
       user: prompt + PROMPT_SUFFIX
       assistant: cleaned_cot + '</think>\\n\\boxed{answer}'
 
-    The CoT is cleaned by removing any existing \\boxed{} patterns so the
-    ground-truth answer is always the authoritative final answer.
+    Deduplicates by ID and cleans CoT by truncating at boilerplate
+    boundaries so the ground-truth answer is always authoritative.
     """
     df = pd.read_csv(csv_path)
     print(f"[data] Loaded {len(df)} rows from {csv_path}")
+
+    n_before = len(df)
+    df = df.drop_duplicates(subset="id", keep="first")
+    n_dupes = n_before - len(df)
+    if n_dupes:
+        print(f"[data] Removed {n_dupes} duplicate IDs ({len(df)} unique)")
+
     if "type" in df.columns:
         print(df["type"].value_counts())
 
     df = df.sample(frac=1, random_state=seed).reset_index(drop=True)
+
+    boxed_answer_fmt = _BS + "boxed{%s}"  # safe \boxed{answer}
 
     records = []
     skipped = 0
@@ -71,10 +108,14 @@ def build_sft_dataset(csv_path: str, seed: int = 123) -> HFDataset:
         if not cot or cot == "nan" or len(cot.strip()) < 5:
             skipped += 1
             continue
-        cot_cleaned = re.sub(r'\\boxed\{[^}]*\}', '', cot).rstrip()
+        cot_cleaned = _clean_cot(cot)
+        if len(cot_cleaned.strip()) < 5:
+            skipped += 1
+            continue
+        boxed = boxed_answer_fmt % answer
         records.append({"messages": [
             {"role": "user",      "content": prompt + PROMPT_SUFFIX},
-            {"role": "assistant", "content": cot_cleaned + f"\n</think>\n\\boxed{{{answer}}}"},
+            {"role": "assistant", "content": cot_cleaned + "\n</think>\n" + boxed},
         ]})
 
     dataset = HFDataset.from_list(records)

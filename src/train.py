@@ -1,10 +1,13 @@
 """
 Unsloth SFT fine-tuning of Nemotron-3-Nano-30B with full CoT training.
 
-Uses the exact hyperparameters from the proven 0.81 baseline:
-  - LoRA rank=32, alpha=32, dropout=0.0, targets include lm_head
-  - batch=1, grad_accum=64, lr=2e-4, linear scheduler, no warmup
-  - max_seq_len=8192, adam_beta2=0.95, no weight decay, no grad clipping
+Improvements over the 0.81 baseline:
+  - CoT cleaning: truncate boilerplate instead of fragile regex
+  - Deduplication: 7830 -> ~6171 unique problems
+  - Cosine scheduler with warmup for stable early training
+  - Gradient clipping, weight decay, NEFTune for regularization
+  - LoRA alpha=64 (scaling factor 2x) for stronger adaptation
+  - Lightweight checkpoints (adapter-only, no optimizer states)
 """
 
 import os
@@ -15,20 +18,20 @@ from trl import SFTTrainer, SFTConfig
 from src.data_utils import build_sft_dataset, apply_chat_template
 
 # ---------------------------------------------------------------------------
-# Config — exact values from the 0.81 baseline
+# Config
 # ---------------------------------------------------------------------------
 SEED            = 123
 LORA_RANK       = 32
-LORA_ALPHA      = 32
+LORA_ALPHA      = 64       # was 32; scaling factor alpha/rank = 2.0
 LORA_DROPOUT    = 0.0
 MAX_SEQ_LEN     = 8192
 NUM_EPOCHS      = 1
 BATCH_SIZE      = 1
 GRAD_ACCUM      = 64
 LR              = 2e-4
-LR_SCHEDULER    = "linear"
-WARMUP_STEPS    = 0
-MAX_GRAD_NORM   = 1e9
+LR_SCHEDULER    = "cosine" # was "linear"; gentler decay, maintains LR longer
+WARMUP_STEPS    = 5        # was 0; ~5% of steps, stabilises early training
+MAX_GRAD_NORM   = 1.0      # was 1e9 (off); logs showed grad norms up to 5.7
 ADAM_BETA2      = 0.95
 
 TARGET_MODULES = [
@@ -96,10 +99,13 @@ def run_training(model_path: str, train_csv: str, output_dir: str) -> str:
         adam_beta1                    = 0.9,
         adam_beta2                    = ADAM_BETA2,
         adam_epsilon                  = 1e-8,
-        weight_decay                  = 0.0,
+        weight_decay                  = 0.01,  # was 0.0; mild regularization
         max_grad_norm                 = MAX_GRAD_NORM,
         logging_steps                 = 10,
-        save_strategy                 = "no",
+        save_strategy                 = "steps",
+        save_steps                    = 48,           # one mid-training checkpoint
+        save_total_limit              = 1,            # keep only 1 checkpoint on disk
+        save_only_model               = True,         # adapter only (~1.7GB), no optimizer (~3.6GB)
         bf16                          = True,
         gradient_checkpointing        = True,
         gradient_checkpointing_kwargs = {"use_reentrant": False},
@@ -110,6 +116,7 @@ def run_training(model_path: str, train_csv: str, output_dir: str) -> str:
         report_to                     = "none",
         packing                       = False,
         dataset_text_field            = "text",
+        neftune_noise_alpha           = 5.0,  # NEFTune: embedding noise regularizer
     )
 
     trainer = SFTTrainer(

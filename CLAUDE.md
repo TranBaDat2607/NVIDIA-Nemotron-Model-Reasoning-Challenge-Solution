@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A Kaggle competition solution for the [NVIDIA Nemotron Model Reasoning Challenge](https://www.kaggle.com/competitions/nvidia-nemotron-model-reasoning-challenge). The goal is to fine-tune Nemotron-3-Nano-30B with a LoRA adapter (rank ≤ 32) to improve reasoning accuracy on logic puzzles. Organizers run vLLM inference on your submitted adapter — no local inference step is needed.
 
-Current best score: **0.81** (fourth submission).
+Current best score: **0.84** (sixth submission).
 
 ## Full Pipeline
 
@@ -69,10 +69,11 @@ Kaggle kernel entry point. Handles environment setup in strict order:
 
 **`detect_task(prompt)`** — classifies puzzles into task types by keyword matching.
 
-**`build_sft_dataset(csv_path)`** — reads Tong's CoT CSV (`id, prompt, answer, type, generated_cot`), shuffles, builds messages for full CoT training. Each record:
+**`build_sft_dataset(csv_path)`** — reads Tong's CoT CSV (`id, prompt, answer, type, generated_cot`), deduplicates by ID, shuffles, builds messages for full CoT training. Each record:
 - User: `prompt + PROMPT_SUFFIX`
 - Assistant: `cleaned_cot + "\n</think>\n\boxed{answer}"`
-- CoT is cleaned by removing any `\boxed{}` patterns so ground-truth answer is authoritative.
+- CoT is cleaned by truncating at boilerplate markers ("I will now return the answer") and `</think>` tags, so the ground-truth answer appended at the end is the only authoritative answer.
+- Deduplication reduces 7,830 rows to 6,171 unique problems.
 
 **`apply_chat_template(dataset, tokenizer)`** — uses the tokenizer's native `apply_chat_template(enable_thinking=True)` to format messages with `<think>` blocks.
 
@@ -82,15 +83,16 @@ Kaggle kernel entry point. Handles environment setup in strict order:
 
 ### Training (`src/train.py`)
 
-Unsloth LoRA SFT with exact 0.81 baseline hyperparameters:
+Unsloth LoRA SFT with improvements over the 0.81 baseline:
 - **Unsloth** `FastLanguageModel` for model loading and LoRA application
-- LoRA rank=32, alpha=32, dropout=0.0
+- LoRA rank=32, alpha=64 (scaling factor 2.0), dropout=0.0
 - Targets: `q/k/v/o_proj` + `in/out_proj` + `up/down_proj` + `lm_head`
 - Full CoT training with native chat template (`enable_thinking=True`)
-- batch=1, grad_accum=64, lr=2e-4, linear scheduler, no warmup
-- adam_beta2=0.95, no weight decay, max_grad_norm=1e9 (effectively off)
+- batch=1, grad_accum=64, lr=2e-4, cosine scheduler, 5 warmup steps
+- adam_beta2=0.95, weight_decay=0.01, max_grad_norm=1.0
+- NEFTune noise alpha=5.0 for regularization
 - max_seq_len=8192, bf16, Unsloth gradient checkpointing
-- `save_strategy="no"` — no intermediate checkpoints
+- Checkpoint at step 48 (adapter-only, no optimizer states) for crash recovery
 
 ### Inference (`src/inference.py`)
 
