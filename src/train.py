@@ -1,14 +1,4 @@
-"""
-Unsloth SFT fine-tuning of Nemotron-3-Nano-30B with full CoT training.
-
-Improvements over the 0.81 baseline:
-  - CoT cleaning: truncate boilerplate instead of fragile regex
-  - Deduplication: 7830 -> ~6171 unique problems
-  - Cosine scheduler with warmup for stable early training
-  - Gradient clipping, weight decay, NEFTune for regularization
-  - LoRA alpha=64 (scaling factor 2x) for stronger adaptation
-  - Lightweight checkpoints (adapter-only, no optimizer states)
-"""
+"""Unsloth SFT fine-tuning of Nemotron-3-Nano-30B with full CoT training."""
 
 import os
 import time
@@ -37,7 +27,6 @@ ADAM_BETA2      = 0.95
 TARGET_MODULES = [
     "q_proj", "k_proj", "v_proj", "o_proj",
     "in_proj", "out_proj", "up_proj", "down_proj",
-    "lm_head",
 ]
 
 
@@ -116,7 +105,6 @@ def run_training(model_path: str, train_csv: str, output_dir: str) -> str:
         report_to                     = "none",
         packing                       = False,
         dataset_text_field            = "text",
-        neftune_noise_alpha           = 5.0,  # NEFTune: embedding noise regularizer
     )
 
     trainer = SFTTrainer(

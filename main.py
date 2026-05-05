@@ -148,6 +148,8 @@ except Exception as e:
 print(f"PyTorch: {torch.__version__}")
 print(f"GPU:     {torch.cuda.get_device_name(0)}")
 print(f"VRAM:    {torch.cuda.get_device_properties(0).total_memory/1024**3:.1f} GB")
+import transformers as _tf, trl as _trl, peft as _peft
+print(f"transformers={_tf.__version__}  trl={_trl.__version__}  peft={_peft.__version__}")
 
 # ============================================================
 # 3. RESOLVE src/ PATH
@@ -194,8 +196,13 @@ else:
 MODEL_PATH = "/kaggle/input/models/metric/nemotron-3-nano-30b-a3b-bf16/transformers/default/1"
 OUTPUT_DIR = "/kaggle/working/sft_adapter"
 
-# Dataset candidates — try both filenames and both mount conventions
+# Dataset candidates — try both filenames and both mount conventions.
+# Order matters: highest-quality CoT source first.
 DATASET_CANDIDATES = [
+    "/kaggle/input/nemotron-cot-generated/train_cot_union.csv",
+    "/kaggle/input/datasets/tranbadat/nemotron-cot-generated/train_cot_union.csv",
+    "/kaggle/input/nemotron-cot-generated/train_cot_haiku45.csv",
+    "/kaggle/input/datasets/tranbadat/nemotron-cot-generated/train_cot_haiku45.csv",
     "/kaggle/input/nemotron-cot-tong/train_split_with_cot.csv",
     "/kaggle/input/nemotron-cot-tong/problem_ids_matched.csv",
     "/kaggle/input/datasets/dgxchen/nemotron-cot-tong/train_split_with_cot.csv",

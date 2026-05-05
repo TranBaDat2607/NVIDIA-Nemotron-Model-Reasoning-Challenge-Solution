@@ -11,6 +11,7 @@
   "keywords": [],
   "dataset_sources": [
     "tranbadat/nemotron-src",
+    "tranbadat/nemotron-cot-generated",
     "dgxchen/nemotron-cot-tong",
     "mayukh18/nemotron-packages"
   ],

@@ -45,19 +45,19 @@ BASE_MODEL_NAME = "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
 # Dataset building (full CoT)
 # ---------------------------------------------------------------------------
 
+_TRAIL_BOXED_RE = re.compile(r'\\boxed\{[^{}]*\}\s*$')
+
+
 def _clean_cot(cot: str) -> str:
     """Strip boilerplate ending from generated CoT.
 
-    Tong's dataset CoTs end with boilerplate like:
-        I will now return the answer in \\boxed{}
-        The answer in \\boxed{...} is \\boxed{ANSWER}
-        </think>
-        \\boxed{ANSWER}
-
-    We truncate at the boilerplate boundary so the ground-truth answer
-    appended by build_sft_dataset is the only authoritative answer.
+    Tong's CoTs end with boilerplate like 'I will now return the answer …
+    \\boxed{ANSWER}'. Haiku-generated CoTs end with a bare '\\boxed{ANSWER}'.
+    Either way, build_sft_dataset re-appends an authoritative \\boxed{} from
+    the ground-truth answer column, so the trailing one in the CoT must be
+    stripped to avoid duplicate boxed answers in the assistant target.
     """
-    # Truncate at the boilerplate ending (search from end).
+    # Truncate at boilerplate ending (search from end).
     # Note: "I will put my final answer" appears at the BEGINNING of CoTs
     # (preamble) and must NOT be used as a truncation marker.
     for marker in ["I will now return the answer", "I will now return my answer"]:
@@ -65,11 +65,14 @@ def _clean_cot(cot: str) -> str:
         if idx >= 0:
             cot = cot[:idx]
             break
-    # Also remove any trailing </think> and \boxed{...} that remain
     idx = cot.rfind("</think>")
     if idx >= 0:
         cot = cot[:idx]
-    return cot.rstrip()
+    cot = cot.rstrip()
+    # Strip a trailing `\boxed{...}` (and any whitespace before it) so the
+    # only boxed answer is the one appended by build_sft_dataset.
+    cot = _TRAIL_BOXED_RE.sub("", cot).rstrip()
+    return cot
 
 
 def build_sft_dataset(csv_path: str, seed: int = 123) -> HFDataset:
