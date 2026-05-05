@@ -74,6 +74,7 @@ def run_training(model_path: str, train_csv: str, output_dir: str) -> str:
         bias                       = "none",
         use_gradient_checkpointing = "unsloth",
         random_state               = SEED,
+        use_rslora                 = True,
     )
     model.print_trainable_parameters()
 
