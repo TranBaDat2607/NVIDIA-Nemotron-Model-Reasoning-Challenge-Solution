@@ -56,7 +56,7 @@ def run_training(model_path: str, train_csv: str, output_dir: str) -> str:
         full_finetuning       = False,
         trust_remote_code     = True,
         unsloth_force_compile = False,
-        attn_implementation   = "eager",
+        attn_implementation   = "sdpa",
         dtype                 = torch.bfloat16,
     )
     if tokenizer.pad_token is None:
